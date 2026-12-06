@@ -26,6 +26,7 @@ WEB_DATA_DIR="$WEB_DIST_DIR/data"
 STATE_DIR="${AOC_BENCH_STATE_DIR:-$HOME/.local/state/aoc-bench}"
 LAST_DEPLOY_EPOCH_FILE="$STATE_DIR/last_deploy_epoch"
 LAST_DEPLOY_SNAPSHOT_FILE="$STATE_DIR/last_deployed_snapshot_id"
+LAST_DEPLOY_COMMIT_FILE="$STATE_DIR/last_deployed_commit"
 CLOUDFLARE_ENV_FILE="${CLOUDFLARE_ENV_FILE:-$HOME/.config/aoc-bench/cloudflare.env}"
 DEPLOY_INTERVAL_SECONDS=7200
 
@@ -49,7 +50,7 @@ read_last_deploy_epoch() {
 }
 
 maybe_sync_and_deploy() {
-    local now last_deploy_epoch age snapshot_id last_snapshot_id
+    local now last_deploy_epoch age snapshot_id last_snapshot_id newest_commit last_commit
     local command
 
     if [[ "${AOC_BENCH_ENABLE_WEB_EXPORT:-true}" != "true" ]]; then
@@ -68,7 +69,15 @@ maybe_sync_and_deploy() {
     last_deploy_epoch=$(read_last_deploy_epoch)
     age=$(( now - last_deploy_epoch ))
 
-    if (( last_deploy_epoch > 0 && age < DEPLOY_INTERVAL_SECONDS )); then
+    newest_commit=$(jq -r '.config_keys.commit.values[-1] // empty' "$DATA_DIR/config.json" 2>/dev/null) || newest_commit=""
+    last_commit=""
+    if [[ -f "$LAST_DEPLOY_COMMIT_FILE" ]] && ! read -r last_commit < "$LAST_DEPLOY_COMMIT_FILE"; then
+        last_commit=""
+    fi
+
+    if [[ -n "$newest_commit" && "$newest_commit" != "$last_commit" ]]; then
+        echo "Results for commit '$newest_commit' not deployed yet, ignoring the deploy interval" >&2
+    elif (( last_deploy_epoch > 0 && age < DEPLOY_INTERVAL_SECONDS )); then
         echo "Skipping sync/deploy: last deploy attempt was ${age}s ago (< ${DEPLOY_INTERVAL_SECONDS}s)" >&2
         return 0
     fi
@@ -100,6 +109,7 @@ maybe_sync_and_deploy() {
     fi
     if [[ "$snapshot_id" == "$last_snapshot_id" ]]; then
         echo "Snapshot '$snapshot_id' already deployed, skipping deploy attempt" >&2
+        printf '%s\n' "$newest_commit" > "$LAST_DEPLOY_COMMIT_FILE"
         return 0
     fi
 
@@ -123,6 +133,7 @@ maybe_sync_and_deploy() {
     echo "Deploying snapshot '$snapshot_id' to Cloudflare Pages project '$CF_PAGES_PROJECT'" >&2
     if CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" "${command[@]}"; then
         printf '%s\n' "$snapshot_id" > "$LAST_DEPLOY_SNAPSHOT_FILE"
+        printf '%s\n' "$newest_commit" > "$LAST_DEPLOY_COMMIT_FILE"
     else
         echo "Cloudflare deploy failed" >&2
     fi
